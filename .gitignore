@@ -1,0 +1,3 @@
+__pycache__/
+bot/journal.csv
+bot/sent_orders.json
