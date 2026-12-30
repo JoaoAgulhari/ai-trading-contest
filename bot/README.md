@@ -9,7 +9,11 @@ the code is OANDA's practice server, which doesn't accept live tokens. This is n
 2. Open a [free OANDA demo account](https://www.oanda.com/apply/demo/).
 3. Create a token on [OANDA's token page](https://hub.oanda.com/tpa/personal_token). Choose **fxTrade Practice**, not
    live. Don't share the token or paste it in a chat.
-4. Double-click `start_practice_bot.bat`. The first time, it asks for the token.
+4. If you downloaded a zip, right-click it and choose **Extract All**. The bot can't run from inside the zip.
+5. Double-click `START HERE.bat`. The first time, it installs three packages and asks for the token.
+
+When it works, the window shows your practice balance, which trades are on, and the time of the next possible trade.
+Then it stays quiet until that time.
 
 The token is saved in your user folder as `.oanda_practice_token`, outside this project.
 

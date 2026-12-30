@@ -12,19 +12,37 @@ values, sends the orders, and closes each trade at its exit time. Trades you ope
 """
 import argparse
 import csv
-import getpass
 import http.client
 import importlib.util
 import json
 import os
+import subprocess
 import sys
 import time
+import traceback
 import urllib.error
 import urllib.request
 from collections import namedtuple
 
-import numpy as np
-import pandas as pd
+try:
+    import numpy as np
+    import pandas as pd
+    if sys.platform == "win32":
+        import tzdata  # noqa: F401  (Windows has no list of time zones of its own)
+except ImportError:                                 # the first start: install what is missing, then start again
+    if os.environ.get("BOT_INSTALLED"):
+        raise
+    print("Installing what the bot needs. This happens once and can take a few minutes...", flush=True)
+    needs = os.path.join(os.path.dirname(os.path.abspath(__file__)), "requirements.txt")
+    failed = subprocess.call([sys.executable, "-m", "pip", "install", "-r", needs])
+    if not failed:
+        failed = subprocess.call([sys.executable, os.path.abspath(__file__)] + sys.argv[1:],
+                                 env=dict(os.environ, BOT_INSTALLED="1"))
+    else:
+        print("\nThe Python packages could not be installed. The reason is in the lines above.")
+        if len(sys.argv) == 1:
+            input("Press Enter to close.")
+    sys.exit(failed)
 
 HOST = "https://api-fxpractice.oanda.com"           # practice only, on purpose
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -351,8 +369,19 @@ class Bot:
                      f"about {size:.1f} times the account")
         return dollars
 
+    def next_entry(self):
+        """The next entry time of a trade whose safety switch is on, in UK time."""
+        at = (int(self.now()) // BAR + 1) * BAR
+        for moment in range(at, at + 8 * 86400, BAR):
+            for row in self.entries_at(moment):
+                results = self.ctx.state["paper"][row[0]]["results"]
+                if sum(results[-self.s.SWITCH[row[8]]:]) > 0:
+                    return f"{row[0]}, {pd.Timestamp(moment, unit='s', tz='UTC').tz_convert(self.s.LONDON):%A %d %B at %H:%M} UK time"
+        return "none in the next week"
+
     def run(self, until=None):
         self.prepare()
+        self.say(f"next possible trade: {self.next_entry()}")
         self.say("running. Keep this window open and the computer awake. Ctrl+C stops it.")
         mark = int(self.now()) // BAR * BAR
         while until is None or mark < until:
@@ -372,17 +401,40 @@ class Bot:
                 self.clock.sleep(3)
 
 
-def read_token():
-    token = os.environ.get("OANDA_PRACTICE_TOKEN")
-    if not token and os.path.exists(TOKEN_FILE):
+def ask_token():
+    """Typed in the open, because hidden input ignores Ctrl+V in some Windows windows. The screen is cleared after."""
+    print("Paste your OANDA PRACTICE token (Ctrl+V or right-click) and press Enter.")
+    token = "".join(c for c in input("Token: ") if c.isalnum() or c == "-")
+    os.system("cls" if sys.platform == "win32" else "clear")
+    return token
+
+
+def connect():
+    """Logs in with the token from OANDA_PRACTICE_TOKEN, the saved file or the keyboard. Saves one only if it works."""
+    token = os.environ.get("OANDA_PRACTICE_TOKEN", "").strip()
+    if token:
+        return Bot(Api(token))
+    if os.path.exists(TOKEN_FILE):
         with open(TOKEN_FILE) as f:
             token = f.read().strip()
-    if not token:
-        token = getpass.getpass("Paste your OANDA PRACTICE token (nothing will show) and press Enter: ").strip()
+    typed = not token
+    while True:
+        token = token or ask_token()
+        if token:
+            print("Connecting to OANDA's practice server...")
+            try:
+                bot = Bot(Api(token))
+                break
+            except ApiError as error:
+                if error.status not in (400, 401, 403):
+                    raise
+        print("OANDA refused that token. It has to be an fxTrade PRACTICE token. A live token doesn't work here.")
+        token, typed = "", True
+    if typed:
         with os.fdopen(os.open(TOKEN_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
             f.write(token)
-        print(f"Saved in {TOKEN_FILE}, outside this project. Delete that file to forget it.")
-    return token
+        print(f"Connected. The token is saved in {TOKEN_FILE}. Delete that file to forget it.")
+    return bot
 
 
 def keep_awake():
@@ -407,12 +459,12 @@ def report(path=JOURNAL):
 
 def main():
     parser = argparse.ArgumentParser(description="Claude's strategy on an OANDA practice account")
-    parser.add_argument("command", choices=["check", "run", "close", "report"])
+    parser.add_argument("command", nargs="?", default="run", choices=["check", "run", "close", "report"])
     command = parser.parse_args().command
     if command == "report":
         return report()
     try:
-        bot = Bot(Api(read_token()))
+        bot = connect()
         if command == "check":
             bot.prepare()
             print("Check finished. No orders were sent.")
@@ -426,11 +478,22 @@ def main():
             bot.run()
     except ApiError as error:
         if error.status in (401, 403):
-            raise SystemExit(f"OANDA refused the token. It must be a PRACTICE token. Delete {TOKEN_FILE} and try again.")
+            raise SystemExit(f"OANDA refused the token. Delete {TOKEN_FILE}, start again and paste a new PRACTICE token.")
         raise SystemExit(str(error))
+    except OSError as error:
+        raise SystemExit(f"Could not reach OANDA: {error}\nCheck the internet connection, then start again.")
     except KeyboardInterrupt:
         print("\nStopped. An open trade stays open, with its stop loss, until you run this again or use 'close'.")
 
 
 if __name__ == "__main__":
-    main()
+    if len(sys.argv) > 1:
+        main()
+    else:                                           # double-clicked: keep the window open so any message can be read
+        try:
+            main()
+        except SystemExit as stop:
+            print(stop)
+        except Exception:
+            traceback.print_exc()
+        input("\nThe bot has stopped. Press Enter to close.")
